@@ -1,12 +1,20 @@
 name: Build and Deploy to GitHub Pages
-# Redeploy trigger: digest requires DEEPSEEK_API_KEY secret
+# Scheduled runs refresh the feed only. DeepSeek digest is optional:
+# enable it on a manual run with generate_digest=true.
+# If this workflow shows disabled_inactivity, re-enable it in the Actions tab.
+# GitHub turns scheduled workflows off after about 60 days without repository activity.
 
 on:
   # Cron: every 2 hours (UTC 00:00, 02:00, 04:00, ...)
   schedule:
     - cron: '0 */2 * * *'
-  # Manual trigger
+  # Manual trigger. generate_digest defaults to false.
   workflow_dispatch:
+    inputs:
+      generate_digest:
+        description: "Generate the optional DeepSeek digest"
+        type: boolean
+        default: false
   # Auto deploy on push to main (only if code changed)
   push:
     branches: [main]
@@ -52,13 +60,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Fetch RSS feeds, generate digest, build static site
+      - name: Fetch RSS feeds and build static site
         run: python build.py
         env:
           PYTHONUNBUFFERED: '1'
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           LLM_MODEL: deepseek-chat
           TZ: Asia/Shanghai
+          DIGEST_ENABLED: ${{ github.event_name == 'workflow_dispatch' && inputs.generate_digest && 'true' || 'false' }}
 
       - name: Verify build output
         run: |
@@ -67,8 +76,9 @@ jobs:
           ls -la docs/data/
           echo "=== Item count ==="
           python -c "import json; d=json.load(open('docs/data/items.json')); print(f'Items: {len(d)}')"
-          python -c "import json; d=json.load(open('docs/data/meta.json')); print(f'Feeds: {len(d[\"feeds\"])}, Total: {d[\"total_items\"]}')"
-          python -c "import json; d=json.load(open('docs/data/digest.json')); print('Digest:', d.get('hero_headline') or d.get('exists'))"
+          python -c "import json; d=json.load(open('docs/data/meta.json')); print(f'Feeds: {len(d[\"feeds\"])}, Total: {d[\"total_items\"]}, Unhealthy: {d.get(\"unhealthy_feeds\")}')"
+          python -c "import json; d=json.load(open('docs/data/digest.json')); print('Digest:', d.get('hero_headline') or d.get('status') or d.get('exists'), d.get('message') or '')"
+          python -c "import json,sys; d=json.load(open('docs/data/items.json')); sys.exit(0 if len(d) else 1)"
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

@@ -33,6 +33,7 @@
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12" y2="20"/></svg>
           <span class="label"><span id="stat-feeds">—</span> 源</span>
         </div>
+        <button class="stat-chip" id="health-chip" type="button" title="数据源健康状态" onclick="toggleHealth()">源状态 —</button>
         <select id="year-select" onchange="setYear(this.value)" class="feed-select" aria-label="按年份筛选">
           <option value="">全部年份</option>
         </select>
@@ -49,6 +50,7 @@
   <main id="main" class="layout">
 
     <section id="view-feed">
+      <div id="health-panel" class="health-panel hidden" hidden></div>
       <div class="search-wrap" role="search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
         <input id="search" type="text" placeholder="搜索 AI 研究、模型发布、技术动态…" class="search-input" oninput="debounceRender()" aria-label="搜索">
@@ -102,7 +104,7 @@
       </div>
       <div id="digest-empty" class="state-empty">
         <div class="state-empty-title">还没有今日简报</div>
-        <div class="state-empty-desc">下次 GitHub Actions 构建时会生成要点简报与今日 Idea Sparks</div>
+        <div class="state-empty-desc">DeepSeek 分析是可选项。定时构建只更新信息流；需要简报时，在 Actions 里手动运行并打开 generate_digest。</div>
       </div>
       <article id="digest-content" class="digest-content hidden"></article>
     </section>
@@ -118,7 +120,7 @@
     var currentFeed = '';
     var currentCategory = '';
     var currentSearch = '';
-    var currentYear = '2026';
+    var currentYear = String(new Date().getFullYear());
     var debounceTimer;
     var filteredItems = [];
     var currentOffset = 0;
@@ -514,6 +516,9 @@
         emptyEl.classList.remove('hidden');
         contentEl.classList.add('hidden');
         metaEl.textContent = '';
+        emptyEl.querySelector('.state-empty-title').textContent = (data && data.status === 'error') ? '简报生成失败' : '还没有今日简报';
+        emptyEl.querySelector('.state-empty-desc').textContent = (data && data.message)
+          || 'DeepSeek 分析是可选项。定时构建只更新信息流。';
         return;
       }
       emptyEl.classList.add('hidden');
@@ -578,7 +583,9 @@
       var yearSelect = document.getElementById('year-select');
       yearSelect.innerHTML = '<option value="">全部年份</option>' +
         META.years.map(function(y) { return '<option value="' + y + '">' + y + '</option>'; }).join('');
+      if (META.years.indexOf(currentYear) === -1) currentYear = '';
       yearSelect.value = currentYear;
+      renderHealth(META);
 
       var catPills = document.getElementById('cat-pills');
       catPills.innerHTML = '<button class="cat-pill active" data-cat="" onclick="setCategory(this.dataset.cat)"><span class="cat-dot"></span>全部</button>' +
@@ -611,6 +618,32 @@
       }
     }, { rootMargin: '200px' });
     observer.observe(sentinel);
+
+    function toggleHealth() {
+      var panel = document.getElementById('health-panel');
+      var open = panel.classList.contains('hidden');
+      panel.classList.toggle('hidden', !open);
+      panel.hidden = !open;
+    }
+
+    function renderHealth(meta) {
+      var chip = document.getElementById('health-chip');
+      var panel = document.getElementById('health-panel');
+      var feeds = (meta && meta.feeds) || [];
+      var bad = feeds.filter(function(f) {
+        return f.enabled !== false && (f.status === 'error' || f.count === 0);
+      });
+      chip.textContent = bad.length ? ('异常 ' + bad.length) : '源正常';
+      chip.classList.toggle('warn', bad.length > 0);
+      if (!bad.length) {
+        panel.innerHTML = '<strong>数据源正常</strong> · 本次构建没有失败或空结果的启用源。';
+        return;
+      }
+      panel.innerHTML = '<strong>这些源需要留意</strong><ul>' + bad.map(function(f) {
+        var reason = f.last_error || (f.count === 0 ? '本次没有条目' : f.status);
+        return '<li>' + escapeHtml(f.name) + ' · ' + escapeHtml(reason) + '</li>';
+      }).join('') + '</ul>';
+    }
 
     initData();
   </script>

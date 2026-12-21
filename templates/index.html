@@ -33,6 +33,7 @@
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12" y2="20"/></svg>
           <span class="label"><span id="stat-feeds">—</span> 源</span>
         </div>
+        <button class="stat-chip" id="health-chip" type="button" title="数据源健康状态" onclick="toggleHealth()">源状态 —</button>
         <select id="year-select" onchange="setYear(this.value)" class="feed-select" aria-label="按年份筛选">
           <option value="">全部年份</option>
           {% for y in years %}
@@ -53,6 +54,7 @@
   <main id="main" class="layout">
 
     <section id="view-feed">
+      <div id="health-panel" class="health-panel hidden" hidden></div>
       <div class="search-wrap" role="search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
         <input id="search" type="text" placeholder="搜索 AI 研究、模型发布、技术动态…" class="search-input" oninput="debounceRender()" aria-label="搜索">
@@ -119,7 +121,7 @@
       </div>
       <div id="digest-empty" class="state-empty">
         <div class="state-empty-title">还没有今日简报</div>
-        <div class="state-empty-desc">点击「生成 / 刷新简报」，用 DeepSeek 从信息流中提炼今日要点，并挖出可动手的项目 idea</div>
+        <div class="state-empty-desc">DeepSeek 分析是可选项，不会在每次刷新时自动运行。配置密钥后，可点击「生成 / 刷新简报」。</div>
       </div>
       <article id="digest-content" class="digest-content hidden"></article>
     </section>
@@ -142,7 +144,7 @@
     let currentFeed = '';
     let currentCategory = '';
     let currentSearch = '';
-    let currentYear = '2026';
+    let currentYear = {{ default_year|default('')|tojson }};
     let debounceTimer;
     let abortController;
     let allItems = [];
@@ -175,6 +177,7 @@
     }
 
     const LLM_READY = {{ (llm_ready|default(false))|tojson }};
+    const DIGEST_AUTO = {{ (digest_auto|default(false))|tojson }};
     let currentView = 'feed';
 
     function cardHtml(item) {
@@ -562,6 +565,9 @@
         emptyEl.classList.remove('hidden');
         contentEl.classList.add('hidden');
         metaEl.textContent = '';
+        emptyEl.querySelector('.state-empty-title').textContent = (data && data.status === 'error') ? '简报生成失败' : '还没有今日简报';
+        emptyEl.querySelector('.state-empty-desc').textContent = (data && data.message)
+          || 'DeepSeek 分析是可选项，不会在每次刷新时自动运行。配置密钥后，可点击「生成 / 刷新简报」。';
         return;
       }
       emptyEl.classList.add('hidden');
@@ -612,10 +618,6 @@
       loading.classList.add('hidden');
       try {
         const res = await fetch('/api/digest');
-        if (res.status === 404) {
-          renderDigest(null);
-          return;
-        }
         const data = await res.json();
         renderDigest(data);
       } catch (e) {
@@ -625,7 +627,11 @@
 
     async function generateDigest(force) {
       if (!LLM_READY) {
-        alert('未配置 DEEPSEEK_API_KEY。请在项目根目录 .env 中设置后重启服务。');
+        renderDigest({
+          exists: false,
+          status: 'unconfigured',
+          message: '未配置 DEEPSEEK_API_KEY。请在项目根目录 .env 中设置后重启服务。信息流不依赖这项配置。',
+        });
         return;
       }
       const btn = document.getElementById('btn-gen-digest');
@@ -652,9 +658,39 @@
       }
     }
 
+    function toggleHealth() {
+      const panel = document.getElementById('health-panel');
+      const open = panel.classList.contains('hidden');
+      panel.classList.toggle('hidden', !open);
+      panel.hidden = !open;
+    }
+
+    async function loadHealth() {
+      const chip = document.getElementById('health-chip');
+      const panel = document.getElementById('health-panel');
+      try {
+        const res = await fetch('/api/health/feeds');
+        const rows = await res.json();
+        const bad = rows.filter(r => r.enabled !== false && (r.last_status === 'error' || (r.last_status === 'ok' && r.last_entry_count === 0)));
+        chip.textContent = bad.length ? ('异常 ' + bad.length) : '源正常';
+        chip.classList.toggle('warn', bad.length > 0);
+        if (!bad.length) {
+          panel.innerHTML = '<strong>数据源正常</strong> · 最近一次抓取没有失败或空结果。';
+          return;
+        }
+        panel.innerHTML = '<strong>这些源需要留意</strong><ul>' + bad.map(r => {
+          const reason = r.last_error || (r.last_entry_count === 0 ? '最近一次没有条目' : r.last_status);
+          return '<li>' + escapeHtml(r.feed_name) + ' · ' + escapeHtml(reason) + '</li>';
+        }).join('') + '</ul>';
+      } catch (e) {
+        chip.textContent = '源状态未知';
+      }
+    }
+
     // ── Init ──
     document.getElementById('year-select').value = currentYear;
     updateStats();
+    loadHealth();
     render(true);
   </script>
 </body>

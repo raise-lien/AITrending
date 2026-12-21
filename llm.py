@@ -61,6 +61,32 @@ def is_configured() -> bool:
     return bool(get_api_key())
 
 
+def digest_enabled() -> bool:
+    """Automatic digest / enrich runs only when explicitly enabled.
+
+    A configured API key is enough for a manual generate. Scheduled builds and
+    the local hourly tick stay off unless DIGEST_ENABLED is true, so the feed
+    can refresh without calling the model every time.
+    """
+    flag = (os.environ.get("DIGEST_ENABLED") or "").strip().lower()
+    return flag in ("1", "true", "yes", "on") and is_configured()
+
+
+def public_llm_error(exc: BaseException | str) -> str:
+    """Short, non-sensitive message safe to show on the static site."""
+    text = str(exc)
+    lowered = text.lower()
+    if "402" in text or "insufficient balance" in lowered:
+        return "模型服务余额不足，今日简报未生成"
+    if "401" in text or "403" in text or "unauthorized" in lowered or "invalid api key" in lowered:
+        return "模型服务拒绝了当前密钥，今日简报未生成"
+    if "429" in text or "rate limit" in lowered:
+        return "模型服务请求过于频繁，今日简报未生成"
+    if "未配置" in text or "not set" in lowered:
+        return "未配置模型密钥，今日简报未生成"
+    return "今日简报生成失败"
+
+
 def chat(
     messages: list[dict[str, str]],
     *,

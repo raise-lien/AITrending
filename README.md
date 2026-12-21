@@ -1,6 +1,6 @@
 # AITrending
 
-**AI 垂直信息雷达** — 把公司博客、论文、Newsletter、开源热榜和 X 上的 AI 讨论收进一个面板，再用 DeepSeek 压成一份可读的「今日简报」。
+**AI 垂直信息雷达** — 把公司博客、论文、Newsletter、开源热榜和 X 上的 AI 讨论收进一个面板。DeepSeek 简报是可选项，默认不会在每次抓取时运行。
 
 [![Pages](https://img.shields.io/badge/demo-GitHub%20Pages-2088ff?logo=github)](https://raise-lien.github.io/AITrending/)
 [![Python](https://img.shields.io/badge/python-3.12+-3776AB?logo=python&logoColor=white)](requirements.txt)
@@ -19,7 +19,7 @@ AITrending 做两件事：
 | 模式 | 适合 | 做什么 |
 |------|------|--------|
 | **信息流** | 深挖、检索、回溯 | 多源入库，按分类 / 来源 / 年份筛选，全文搜索 |
-| **今日简报** | 通勤 / 晨间 5 分钟 | DeepSeek 按信源权重 + 同源去重选稿，一次调用同时产出中文头条 + 要点 + **Idea Sparks** |
+| **今日简报** | 需要时再看 | 可选。配置密钥后手动生成；DeepSeek 按信源权重 + 同源去重选稿，一次调用同时产出中文头条 + 要点 + **Idea Sparks** |
 
 它**不是**通用新闻站，也**不是**财经行情面板——只服务「跟 AI 相关的人」：研究者、工程师、产品、投资看行业的人。
 
@@ -57,7 +57,7 @@ AITrending 做两件事：
 ### A. 在线看（零安装）
 
 打开 [GitHub Pages 演示](https://raise-lien.github.io/AITrending/)。  
-数据由 Actions 约每 2 小时抓取；配置了 `DEEPSEEK_API_KEY` 时会同时生成今日简报。
+数据由 Actions 约每 2 小时抓取。定时构建只更新信息流，不会调用 DeepSeek。若 GitHub 因仓库长期无提交停用了定时任务，需要在 Actions 页面重新启用该 workflow。要生成简报，手动运行 workflow 并打开 `generate_digest`。
 
 ### B. 本地面板（可手动刷新 / 重生简报）
 
@@ -65,12 +65,12 @@ AITrending 做两件事：
 git clone https://github.com/raise-lien/AITrending.git
 cd AITrending
 pip install -r requirements.txt
-cp .env.example .env          # 填入 DEEPSEEK_API_KEY
+cp .env.example .env          # 可选：填入 DEEPSEEK_API_KEY
 python fetcher.py all         # 首次拉全量
 python app.py                 # http://127.0.0.1:5003
 ```
 
-顶部切换 **信息流 / 今日简报**；简报页可点「生成 / 刷新简报」。
+顶部切换 **信息流 / 今日简报**。简报不会随刷新自动生成；配置密钥后，可在简报页点「生成 / 刷新简报」。只有设置 `DIGEST_ENABLED=true` 时，本地才会在 `DIGEST_HOUR` 自动生成。
 
 ---
 
@@ -125,7 +125,8 @@ python fetcher.py list       # 列出源与启用状态
 python digest.py             # 生成今日简报
 python digest.py enrich      # 为近期条目补中文摘要
 python digest.py list        # 已存简报
-python build.py              # 本地打静态包（需 key 才会写 digest）
+python build.py              # 本地打静态包，默认不调用 DeepSeek
+python build.py --digest     # 额外生成今日简报（需已配置密钥）
 ```
 
 ---
@@ -136,15 +137,16 @@ python build.py              # 本地打静态包（需 key 才会写 digest）
 
 | 变量 | 说明 |
 |------|------|
-| `DEEPSEEK_API_KEY` | 简报 / 摘要必填（本地 `.env` 或 Actions Secret） |
+| `DEEPSEEK_API_KEY` | 可选。手动生成简报或摘要时需要（本地 `.env` 或 Actions Secret） |
+| `DIGEST_ENABLED` | 默认关闭。设为 `true` 后，本地定时任务和 `build.py` 才会自动调用模型 |
 | `LLM_MODEL` | 默认 `deepseek-chat` |
 | `LLM_BASE_URL` | 默认 `https://api.deepseek.com/v1`；可换兼容中转 |
 | `LLM_SEED` | 可选整数；固定后同日重生成简报内容更稳定（减少漂移） |
 | `DIGEST_HOUR` | 本地自动生成简报的小时（默认 `8`） |
 | `PORT` | Flask 端口（默认 `5003`） |
 
-GitHub Pages：在仓库 **Settings → Secrets and variables → Actions** 配置 `DEEPSEEK_API_KEY`。  
-workflow 见 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)。
+GitHub Pages：定时任务不需要 `DEEPSEEK_API_KEY`。只有手动运行并打开 `generate_digest` 时，才需要在仓库 **Settings → Secrets and variables → Actions** 配置该密钥。  
+workflow 见 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)。若 Actions 显示 `disabled_inactivity`，先重新启用 workflow，再手动跑一次。
 
 ---
 

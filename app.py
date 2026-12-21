@@ -14,7 +14,7 @@ from db import (
     get_feed_health, rebuild_fts_index, get_digest, list_digests,
 )
 from fetcher import fetch_all, load_feeds as load_feeds_json
-from llm import is_configured, get_model
+from llm import is_configured, get_model, digest_enabled
 
 app = Flask(__name__)
 
@@ -24,8 +24,8 @@ scheduler.add_job(fetch_all, "interval", minutes=30, id="fetch_rss")
 
 
 def _maybe_generate_digest():
-    """Run once around DIGEST_HOUR if LLM is configured."""
-    if not is_configured():
+    """Run once around DIGEST_HOUR only when digest analysis is explicitly enabled."""
+    if not digest_enabled():
         return
     hour = int(os.environ.get("DIGEST_HOUR", "8"))
     if datetime.now().hour != hour:
@@ -71,14 +71,18 @@ def _enrich_feeds(feeds):
 def index():
     cats = _get_category_map()
     categories = [{"name": k, "count": 0} for k in cats]
-    feeds = _enrich_feeds(get_feeds_with_counts(year_filter="2026"))
     years = get_years()
+    current_year = str(datetime.now().year)
+    default_year = current_year if current_year in years else ""
+    feeds = _enrich_feeds(get_feeds_with_counts(year_filter=default_year or None))
     return render_template(
         "index.html",
         feeds=feeds,
         years=years,
         categories=categories,
         llm_ready=is_configured(),
+        digest_auto=digest_enabled(),
+        default_year=default_year,
     )
 
 
@@ -172,9 +176,17 @@ def api_digest():
     date = request.args.get("date") or datetime.now().strftime("%Y-%m-%d")
     data = get_digest(date)
     if not data:
-        return jsonify({"date": date, "exists": False, "llm_ready": is_configured()}), 404
+        return jsonify({
+            "date": date,
+            "exists": False,
+            "status": "missing",
+            "llm_ready": is_configured(),
+            "digest_auto": digest_enabled(),
+            "message": "还没有今日简报。DeepSeek 分析是可选项，需要时再手动生成。",
+        })
     data["exists"] = True
     data["llm_ready"] = is_configured()
+    data["digest_auto"] = digest_enabled()
     return jsonify(data)
 
 
@@ -226,6 +238,7 @@ def api_enrich():
 def api_llm_status():
     return jsonify({
         "configured": is_configured(),
+        "digest_auto": digest_enabled(),
         "model": get_model() if is_configured() else None,
     })
 
@@ -263,5 +276,8 @@ if __name__ == "__main__":
     init_db()
     port = int(os.environ.get("PORT", 5003))
     print(f"AITrending starting at http://127.0.0.1:{port}")
-    print(f"LLM: {'ready (' + get_model() + ')' if is_configured() else 'not configured'}")
+    llm_state = "not configured"
+    if is_configured():
+        llm_state = f"ready ({get_model()}), auto digest {'on' if digest_enabled() else 'off'}"
+    print(f"LLM: {llm_state}")
     app.run(debug=True, port=port, use_reloader=False)
