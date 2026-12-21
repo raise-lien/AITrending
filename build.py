@@ -69,6 +69,7 @@ def export_meta_json(items):
     """Export metadata: feeds, categories, years, stats, and source health."""
     print("=== Exporting metadata JSON ===")
     from db import get_feed_health
+    from fetcher import is_feed_stale, newest_published_ts, stale_after_days
 
     feeds_json = load_feeds(include_disabled=True)
     health_map = {h["feed_name"]: h for h in get_feed_health()}
@@ -84,9 +85,11 @@ def export_meta_json(items):
     # Count items and empty summaries per feed
     feed_counts = defaultdict(int)
     empty_summaries = defaultdict(int)
+    feed_items = defaultdict(list)
     year_set = set()
     for item in items:
         feed_counts[item["feed_name"]] += 1
+        feed_items[item["feed_name"]].append(item)
         if not (item.get("summary") or "").strip():
             empty_summaries[item["feed_name"]] += 1
         ts = item.get("published_ts") or ""
@@ -100,7 +103,16 @@ def export_meta_json(items):
         enabled = f.get("enabled", True) is not False
         health = health_map.get(f["name"], {})
         count = feed_counts.get(f["name"], 0)
+        newest = newest_published_ts(feed_items.get(f["name"], []))
+        stale_days = stale_after_days(f)
+        stale = bool(enabled and count and is_feed_stale(newest, stale_days))
         status = health.get("last_status") or ("disabled" if not enabled else "unknown")
+        if not enabled:
+            status = "disabled"
+        elif status == "ok" and count == 0:
+            status = "empty"
+        elif status == "ok" and stale:
+            status = "stale"
         row = {
             "name": f["name"],
             "url": f["url"],
@@ -111,9 +123,11 @@ def export_meta_json(items):
             "last_error": health.get("last_error"),
             "last_fetched": health.get("last_fetched"),
             "empty_summaries": empty_summaries.get(f["name"], 0),
+            "newest_published": newest,
+            "stale_after_days": stale_days,
         }
         feeds.append(row)
-        if enabled and (status == "error" or count == 0):
+        if enabled and status in ("error", "empty", "stale", "unknown"):
             unhealthy.append(f["name"])
 
     # Categories with counts. cat_map was built from every configured feed,

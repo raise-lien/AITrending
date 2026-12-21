@@ -27,7 +27,21 @@ DEFAULT_MAX_ITEMS = 40
 # 0 means keep every item the feed returns, then cap by max_items.
 # A short age window hid quiet sources such as personal blogs.
 DEFAULT_MAX_AGE_DAYS = 0
-SUMMARY_FETCH_LIMIT = 8
+# Fetch a page excerpt for every kept item that arrived without a summary.
+SUMMARY_FETCH_LIMIT = 40
+SUMMARY_FETCH_WORKERS = 6
+CATEGORY_STALE_AFTER_DAYS = {
+    "开源热榜": 14,
+    "学术论文": 14,
+    "行业媒体": 21,
+    "中文媒体": 21,
+    "Newsletter": 30,
+    "AI 公司博客": 45,
+    "AI 安全": 60,
+    "学术研究": 180,
+    "个人博客": 240,
+}
+DEFAULT_STALE_AFTER_DAYS = 45
 
 
 def load_feeds(include_disabled: bool = False):
@@ -116,6 +130,28 @@ class _ParagraphParser(HTMLParser):
             self._buf += data
 
 
+_GENERIC_DESCRIPTIONS = (
+    "a blog post by",
+    "we're on a journey to advance and democratize artificial intelligence",
+    "we are on a journey to advance and democratize artificial intelligence",
+)
+
+
+def _is_generic_description(text: str) -> bool:
+    low = (text or "").strip().lower().replace("’", "'").replace("‘", "'")
+    return any(low.startswith(prefix) or prefix in low for prefix in _GENERIC_DESCRIPTIONS)
+
+
+def _article_html(html: str) -> str:
+    """Prefer the article body when a page wraps it in a known container."""
+    match = re.search(
+        r'class="[^"]*blog-content[^"]*"[^>]*>([\s\S]+)',
+        html or "",
+        flags=re.I,
+    )
+    return match.group(1) if match else (html or "")
+
+
 def _summary_from_html(html: str) -> str | None:
     """Pick a short article excerpt. Skip generic site chrome."""
     meta = re.search(
@@ -131,19 +167,21 @@ def _summary_from_html(html: str) -> str | None:
         )
     if meta:
         desc = unescape(meta.group(1)).strip()
-        if len(desc) >= 40 and not desc.lower().startswith("a blog post by"):
+        if len(desc) >= 40 and not _is_generic_description(desc):
             return desc[:500]
 
     parser = _ParagraphParser()
     try:
-        parser.feed(html or "")
+        parser.feed(_article_html(html or ""))
     except Exception:
         return None
     for para in parser.paragraphs:
         low = para.lower()
         if len(para) < 80:
             continue
-        if any(token in low for token in ("sign up", "log in", "ctrl k", "subscribe")):
+        if any(token in low for token in (
+            "sign up", "log in", "ctrl k", "subscribe", "upvote", "back to articles",
+        )):
             continue
         return para[:500]
     return None
@@ -191,6 +229,36 @@ def _feed_limits(feed: dict) -> tuple[int, int]:
     except (TypeError, ValueError):
         max_age = DEFAULT_MAX_AGE_DAYS
     return max(1, max_items), max(0, max_age)
+
+
+def stale_after_days(feed: dict) -> int:
+    """Days after which a successful fetch is still treated as stale."""
+    if "stale_after_days" in feed:
+        try:
+            return max(1, int(feed.get("stale_after_days")))
+        except (TypeError, ValueError):
+            pass
+    category = feed.get("category") or ""
+    return CATEGORY_STALE_AFTER_DAYS.get(category, DEFAULT_STALE_AFTER_DAYS)
+
+
+def newest_published_ts(items: list[dict]) -> str | None:
+    stamps = [item.get("published_ts") or "" for item in items if item.get("published_ts")]
+    return max(stamps) if stamps else None
+
+
+def is_feed_stale(newest_ts: str | None, max_age_days: int, now: datetime | None = None) -> bool:
+    if not newest_ts or max_age_days <= 0:
+        return False
+    try:
+        stamp = newest_ts.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(stamp)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return False
+    current = now or datetime.now(timezone.utc)
+    return dt < current - timedelta(days=max_age_days)
 
 
 def _log_fetch(conn, feed_name, url, status, error, entry_count, new_count):
@@ -377,20 +445,39 @@ def _prepare_items(feed: dict, items: list[dict], fetch_summaries: bool) -> list
         reverse=True,
     )
     kept = []
-    fetched = 0
     for item in items:
         if not _within_window(item.get("published_ts"), max_age):
             continue
-        summary = (item.get("summary") or "").strip()
-        if fetch_summaries and not summary and fetched < SUMMARY_FETCH_LIMIT:
-            filled = _fetch_page_summary(item.get("link") or "")
-            fetched += 1
-            if filled:
-                item["summary"] = filled
         kept.append(item)
         if len(kept) >= max_items:
             break
+    if fetch_summaries:
+        _fill_missing_summaries(kept)
     return kept
+
+
+def _fill_missing_summaries(items: list[dict]) -> None:
+    """Fill empty summaries from article pages, with a small worker pool."""
+    missing = [
+        item for item in items
+        if not (item.get("summary") or "").strip() and (item.get("link") or "").startswith("http")
+    ][:SUMMARY_FETCH_LIMIT]
+    if not missing:
+        return
+
+    def _fill(item: dict) -> None:
+        filled = _fetch_page_summary(item.get("link") or "")
+        if filled:
+            item["summary"] = filled
+
+    if len(missing) == 1:
+        _fill(missing[0])
+        return
+
+    from concurrent.futures import ThreadPoolExecutor
+    workers = min(SUMMARY_FETCH_WORKERS, len(missing))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(_fill, missing))
 
 
 def fetch_rss_feed(feed: dict) -> int:

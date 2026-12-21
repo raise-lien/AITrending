@@ -11,9 +11,9 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 from db import (
     init_db, query_items, count_items, get_feeds_with_counts, get_years,
-    get_feed_health, rebuild_fts_index, get_digest, list_digests,
+    get_feed_health, rebuild_fts_index, get_digest, list_digests, get_db,
 )
-from fetcher import fetch_all, load_feeds as load_feeds_json
+from fetcher import fetch_all, load_feeds as load_feeds_json, is_feed_stale, stale_after_days
 from llm import is_configured, get_model, digest_enabled
 
 app = Flask(__name__)
@@ -149,20 +149,37 @@ def api_feed_health():
     feeds_json = load_feeds_json()
     health = get_feed_health()
     health_map = {h["feed_name"]: h for h in health}
+    newest_map = {}
+    conn = get_db()
+    try:
+        for row in conn.execute(
+            "SELECT feed_name, MAX(published_ts) AS newest FROM items GROUP BY feed_name"
+        ):
+            newest_map[row["feed_name"]] = row["newest"]
+    finally:
+        conn.close()
 
     result = []
     for f in feeds_json:
-        h = health_map.get(f["name"], {
+        h = dict(health_map.get(f["name"], {
             "feed_name": f["name"],
             "last_status": "unknown",
             "last_fetched": None,
             "last_error": None,
             "consecutive_errors": 0,
-        })
+            "last_entry_count": 0,
+        }))
+        newest = newest_map.get(f["name"])
+        stale_days = stale_after_days(f)
+        enabled = f.get("enabled", True) is not False
+        if enabled and h.get("last_status") == "ok" and is_feed_stale(newest, stale_days):
+            h["last_status"] = "stale"
         h["url"] = f["url"]
         h["category"] = f.get("category", "")
         h["type"] = f.get("type", "rss")
-        h["enabled"] = f.get("enabled", True) is not False
+        h["enabled"] = enabled
+        h["newest_published"] = newest
+        h["stale_after_days"] = stale_days
         result.append(h)
 
     return jsonify(result)

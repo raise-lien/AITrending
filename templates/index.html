@@ -671,17 +671,28 @@
       try {
         const res = await fetch('/api/health/feeds');
         const rows = await res.json();
-        const bad = rows.filter(r => r.enabled !== false && (r.last_status === 'error' || (r.last_status === 'ok' && r.last_entry_count === 0)));
+        const enabled = rows.filter(r => r.enabled !== false);
+        const bad = enabled.filter(r => r.last_status === 'error' || r.last_status === 'stale' || (r.last_status === 'ok' && r.last_entry_count === 0));
         chip.textContent = bad.length ? ('异常 ' + bad.length) : '源正常';
         chip.classList.toggle('warn', bad.length > 0);
+        const latest = '<ul class="health-latest">' + enabled.map(r => {
+          const day = (r.newest_published || '').slice(0, 10) || '无日期';
+          const mark = bad.indexOf(r) !== -1 ? ' · 需留意' : '';
+          return '<li>' + escapeHtml(r.feed_name) + ' · 最新 ' + escapeHtml(day) + mark + '</li>';
+        }).join('') + '</ul>';
         if (!bad.length) {
-          panel.innerHTML = '<strong>数据源正常</strong> · 最近一次抓取没有失败或空结果。';
+          panel.innerHTML = '<strong>数据源正常</strong> · 最近一次抓取没有失败、空结果或停更。' + latest;
           return;
         }
         panel.innerHTML = '<strong>这些源需要留意</strong><ul>' + bad.map(r => {
-          const reason = r.last_error || (r.last_entry_count === 0 ? '最近一次没有条目' : r.last_status);
+          let reason = r.last_error;
+          if (!reason && r.last_status === 'stale') {
+            reason = '最新一条停在 ' + ((r.newest_published || '').slice(0, 10) || '无日期') + '，超过 ' + (r.stale_after_days || '') + ' 天';
+          }
+          if (!reason && r.last_entry_count === 0) reason = '最近一次没有条目';
+          if (!reason) reason = r.last_status;
           return '<li>' + escapeHtml(r.feed_name) + ' · ' + escapeHtml(reason) + '</li>';
-        }).join('') + '</ul>';
+        }).join('') + '</ul><strong>各源最新日期</strong>' + latest;
       } catch (e) {
         chip.textContent = '源状态未知';
       }

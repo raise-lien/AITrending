@@ -319,7 +319,9 @@
         ? ALL_ITEMS.filter(function(i) { return (i.published_ts || '').startsWith(currentYear); }).length
         : total;
       document.getElementById('stat-total').textContent = yearFiltered.toLocaleString();
-      document.getElementById('stat-feeds').textContent = META.feeds ? META.feeds.length : '—';
+      document.getElementById('stat-feeds').textContent = META.feeds
+        ? META.feeds.filter(function(f) { return f.enabled !== false; }).length
+        : '—';
       var updatedEl = document.getElementById('last-updated');
       if (updatedEl && META.generated_at) {
         var d = new Date(META.generated_at);
@@ -567,12 +569,13 @@
     // ── 加载数据 ──
     async function initData() {
       try {
-        var itemsRes = await fetch(BASE_URL + 'data/items.json');
-        var metaRes = await fetch(BASE_URL + 'data/meta.json');
-        ALL_ITEMS = await itemsRes.json();
+        var metaRes = await fetch(BASE_URL + 'data/meta.json?v=' + Date.now(), { cache: 'no-store' });
         META = await metaRes.json();
+        var dataVersion = encodeURIComponent(META.generated_at || String(Date.now()));
+        var itemsRes = await fetch(BASE_URL + 'data/items.json?v=' + dataVersion, { cache: 'no-store' });
+        ALL_ITEMS = await itemsRes.json();
         try {
-          var digestRes = await fetch(BASE_URL + 'data/digest.json');
+          var digestRes = await fetch(BASE_URL + 'data/digest.json?v=' + dataVersion, { cache: 'no-store' });
           if (digestRes.ok) DIGEST = await digestRes.json();
         } catch (_) {}
       } catch (e) {
@@ -595,7 +598,7 @@
 
       var feedSelect = document.getElementById('feed-select');
       feedSelect.innerHTML = '<option value="">全部来源</option>' +
-        META.feeds.map(function(f) {
+        META.feeds.filter(function(f) { return f.enabled !== false; }).map(function(f) {
           return '<option value="' + escapeHtml(f.name) + '">' + escapeHtml(f.name) + ' (' + f.count + ')</option>';
         }).join('');
 
@@ -626,23 +629,42 @@
       panel.hidden = !open;
     }
 
+    function feedLatestLabel(feed) {
+      var stamp = feed.newest_published || '';
+      return stamp ? stamp.slice(0, 10) : '无日期';
+    }
+
+    function feedHealthReason(feed) {
+      if (feed.last_error) return feed.last_error;
+      if (feed.status === 'stale') {
+        return '最新一条停在 ' + feedLatestLabel(feed) + '，超过 ' + (feed.stale_after_days || '') + ' 天';
+      }
+      if (feed.status === 'empty' || feed.count === 0) return '本次没有条目';
+      if (feed.status === 'error') return '抓取失败';
+      return feed.status || '状态未知';
+    }
+
     function renderHealth(meta) {
       var chip = document.getElementById('health-chip');
       var panel = document.getElementById('health-panel');
       var feeds = (meta && meta.feeds) || [];
-      var bad = feeds.filter(function(f) {
-        return f.enabled !== false && (f.status === 'error' || f.count === 0);
+      var enabled = feeds.filter(function(f) { return f.enabled !== false; });
+      var bad = enabled.filter(function(f) {
+        return f.status === 'error' || f.status === 'empty' || f.status === 'stale' || f.count === 0;
       });
       chip.textContent = bad.length ? ('异常 ' + bad.length) : '源正常';
       chip.classList.toggle('warn', bad.length > 0);
+      var latestList = '<ul class="health-latest">' + enabled.map(function(f) {
+        var mark = (f.status === 'stale' || f.status === 'error' || f.status === 'empty' || f.count === 0) ? ' · 需留意' : '';
+        return '<li>' + escapeHtml(f.name) + ' · 最新 ' + escapeHtml(feedLatestLabel(f)) + mark + '</li>';
+      }).join('') + '</ul>';
       if (!bad.length) {
-        panel.innerHTML = '<strong>数据源正常</strong> · 本次构建没有失败或空结果的启用源。';
+        panel.innerHTML = '<strong>数据源正常</strong> · 本次构建没有失败、空结果或停更的启用源。' + latestList;
         return;
       }
       panel.innerHTML = '<strong>这些源需要留意</strong><ul>' + bad.map(function(f) {
-        var reason = f.last_error || (f.count === 0 ? '本次没有条目' : f.status);
-        return '<li>' + escapeHtml(f.name) + ' · ' + escapeHtml(reason) + '</li>';
-      }).join('') + '</ul>';
+        return '<li>' + escapeHtml(f.name) + ' · ' + escapeHtml(feedHealthReason(f)) + '</li>';
+      }).join('') + '</ul><strong>各源最新日期</strong>' + latestList;
     }
 
     initData();
