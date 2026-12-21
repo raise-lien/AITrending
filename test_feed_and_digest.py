@@ -2,12 +2,16 @@
 
 import os
 
+from datetime import datetime, timezone
+
 from fetcher import (
     _arxiv_category,
     _extract_summary,
     _looks_like_html,
     _summary_from_html,
     _within_window,
+    is_feed_stale,
+    stale_after_days,
 )
 from llm import digest_enabled, public_llm_error
 
@@ -33,6 +37,32 @@ def test_html_feed_detection():
 def test_arxiv_category_from_rss_url():
     assert _arxiv_category("https://rss.arxiv.org/rss/cs.CL") == "cs.CL"
     assert _arxiv_category("https://export.arxiv.org/rss/cs.AI") == "cs.AI"
+
+
+def test_page_summary_skips_huggingface_site_tagline():
+    html = """
+    <html><head>
+      <meta property="og:description" content="We’re on a journey to advance and democratize artificial intelligence through open source and open science.">
+    </head><body>
+      <div class="blog-content">
+        <h1>Introducing Diffusers.js</h1>
+        <p>Upvote 45 Joshua Follow TL;DR From Transformers.js to Diffusers.js Getting started</p>
+        <p>Today we are releasing Diffusers.js, a JavaScript library that runs state-of-the-art diffusion models locally in the browser.</p>
+      </div>
+    </body></html>
+    """
+    summary = _summary_from_html(html) or ""
+    assert "Diffusers.js" in summary
+    assert "democratize artificial intelligence" not in summary
+    assert "Upvote" not in summary
+
+
+def test_stale_feed_uses_newest_item_age():
+    now = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    assert is_feed_stale("2026-11-26T00:00:00Z", 14, now=now)
+    assert not is_feed_stale("2026-12-18T00:00:00Z", 14, now=now)
+    assert stale_after_days({"category": "个人博客"}) == 240
+    assert stale_after_days({"category": "开源热榜", "stale_after_days": 14}) == 14
 
 
 def test_page_summary_skips_generic_blog_meta():
@@ -76,6 +106,8 @@ if __name__ == "__main__":
     test_html_feed_detection()
     test_arxiv_category_from_rss_url()
     test_page_summary_skips_generic_blog_meta()
+    test_page_summary_skips_huggingface_site_tagline()
+    test_stale_feed_uses_newest_item_age()
     test_recent_items_stay_inside_age_window()
 
     class _Patch:

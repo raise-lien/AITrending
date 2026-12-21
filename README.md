@@ -27,7 +27,7 @@ AITrending 做两件事：
 
 ## 功能一览
 
-- **41 个数据源 · 9 类**：公司博客、学术论文、学术研究、行业媒体、个人博客、Newsletter、AI 安全、中文媒体、开源热榜
+- **38 个启用数据源 · 9 类**：公司博客、学术论文、学术研究、行业媒体、个人博客、Newsletter、AI 安全、中文媒体、开源热榜。停更或失效的源会留在配置里，但默认关闭
 - **非 RSS 信号**：GitHub Trending、HuggingFace 热门论文、X AI 热帖（公开 API，无需 Twitter key）
 - **今日简报**：中文 headline / overview / briefs / keywords；并附带 **Idea Sparks**（信号→机会→方案→MVP，含建议技术栈 / 可借力开源 / 预计工作量 / 四维评分）；支持按视角（PM·设计·工程·投资人）筛选、按评分排序、卡片折叠与「复制为 README」；本地可随时重生，Pages 随 Actions 更新
 - **可读体验**：分类色点、新鲜度（NEW / 今日）、今天·本周·更早分组、深浅色主题

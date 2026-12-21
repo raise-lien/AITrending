@@ -176,6 +176,11 @@ body {
 .health-panel strong { color: var(--c-text); font-weight: 600; }
 .health-panel ul { margin: var(--space-2) 0 0; padding-left: 1.1em; }
 .health-panel li { margin: 2px 0; }
+.health-panel .health-latest {
+  max-height: 220px;
+  overflow: auto;
+  margin-top: var(--space-2);
+}
 
 /* 按钮 API (P1)：ghost / primary */
 .btn {
