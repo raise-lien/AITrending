@@ -295,13 +295,19 @@ def _compact(n: int) -> str:
 
 def fetch_x_ai_viral(limit: int = 20) -> list[dict]:
     """Fetch AI-category viral X posts from AttentionVC public API."""
-    url = f"{AVC_BASE}?window=3d&category=ai&lang=en&limit=30"
+    # The upstream 3-day window is often empty even when older AI posts exist.
+    # Prefer the freshest non-empty window instead of treating the source as dead.
+    data = {}
+    entries = []
     with _client() as client:
-        resp = client.get(url, headers={"Accept": "application/json"})
-        resp.raise_for_status()
-        data = resp.json()
-
-    entries = data.get("entries") or []
+        for window in ("3d", "7d", "14d", "30d"):
+            url = f"{AVC_BASE}?window={window}&category=ai&lang=en&limit=30"
+            resp = client.get(url, headers={"Accept": "application/json"})
+            resp.raise_for_status()
+            data = resp.json()
+            entries = data.get("entries") or []
+            if entries:
+                break
     items = []
     for e in entries:
         # Prefer English / non-linguistic (image/code) posts

@@ -66,9 +66,12 @@ def export_items_json():
 
 
 def export_meta_json(items):
-    """Export metadata: feeds, categories, years, stats."""
+    """Export metadata: feeds, categories, years, stats, and source health."""
     print("=== Exporting metadata JSON ===")
-    feeds_json = load_feeds()
+    from db import get_feed_health
+
+    feeds_json = load_feeds(include_disabled=True)
+    health_map = {h["feed_name"]: h for h in get_feed_health()}
 
     # Build category map
     cat_map = {}
@@ -78,26 +81,43 @@ def export_meta_json(items):
         cat_map.setdefault(cat, []).append(f["name"])
         feed_lookup[f["name"]] = f
 
-    # Count items per feed
+    # Count items and empty summaries per feed
     feed_counts = defaultdict(int)
+    empty_summaries = defaultdict(int)
     year_set = set()
     for item in items:
         feed_counts[item["feed_name"]] += 1
+        if not (item.get("summary") or "").strip():
+            empty_summaries[item["feed_name"]] += 1
         ts = item.get("published_ts") or ""
         if ts and len(ts) >= 4:
             year_set.add(ts[:4])
 
-    # Feeds with counts
+    # Feeds with counts and last fetch health
     feeds = []
+    unhealthy = []
     for f in feeds_json:
-        feeds.append({
+        enabled = f.get("enabled", True) is not False
+        health = health_map.get(f["name"], {})
+        count = feed_counts.get(f["name"], 0)
+        status = health.get("last_status") or ("disabled" if not enabled else "unknown")
+        row = {
             "name": f["name"],
             "url": f["url"],
             "category": f.get("category", ""),
-            "count": feed_counts.get(f["name"], 0),
-        })
+            "count": count,
+            "enabled": enabled,
+            "status": status,
+            "last_error": health.get("last_error"),
+            "last_fetched": health.get("last_fetched"),
+            "empty_summaries": empty_summaries.get(f["name"], 0),
+        }
+        feeds.append(row)
+        if enabled and (status == "error" or count == 0):
+            unhealthy.append(f["name"])
 
-    # Categories with counts
+    # Categories with counts. cat_map was built from every configured feed,
+    # including disabled ones; counts stay based on exported items.
     categories = []
     for cat, names in cat_map.items():
         total = sum(feed_counts.get(n, 0) for n in names)
@@ -112,38 +132,61 @@ def export_meta_json(items):
         "feeds": feeds,
         "categories": categories,
         "years": years,
+        "unhealthy_feeds": unhealthy,
+        "empty_summaries": sum(empty_summaries.values()),
     }
 
     out_path = os.path.join(DATA_DIR, "meta.json")
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"Meta: {len(feeds)} feeds, {len(categories)} categories, {len(years)} years")
+    print(
+        f"Meta: {len(feeds)} feeds, {len(categories)} categories, {len(years)} years, "
+        f"{len(unhealthy)} unhealthy"
+    )
 
 
-def generate_and_export_digest():
-    """Generate today's digest via DeepSeek (if configured) and export JSON."""
-    print("=== Generating daily digest ===")
-    from llm import is_configured
+def _write_digest(payload: dict):
     out_path = os.path.join(DATA_DIR, "digest.json")
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
 
-    if not is_configured():
-        print("DEEPSEEK_API_KEY not set — writing empty digest.json")
-        with open(out_path, "w", encoding="utf-8") as f:
-            json.dump({"exists": False}, f)
+
+def generate_and_export_digest(force: bool = False):
+    """Export today's digest. Model analysis runs only when DIGEST_ENABLED is set.
+
+    A feed build does not call DeepSeek by default. Pass --digest, or set
+    DIGEST_ENABLED=true, to generate or refresh the brief. An existing digest
+    for today is reused unless force is true.
+    """
+    print("=== Daily digest ===")
+    from llm import digest_enabled, is_configured, public_llm_error
+
+    if not digest_enabled():
+        reason = "disabled" if is_configured() else "unconfigured"
+        print("Digest skipped — DeepSeek analysis is optional and off for this build")
+        _write_digest({
+            "exists": False,
+            "status": reason,
+            "message": "今日简报未生成。DeepSeek 分析是可选项，默认不会在每次抓取时调用。",
+        })
         return None
 
     try:
         from digest import generate_daily_digest
-        data = generate_daily_digest(force=True)
-        with open(out_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+        data = generate_daily_digest(force=force)
+        data["exists"] = True
+        data["status"] = "ok"
+        _write_digest(data)
         print(f"Digest: {data.get('hero_headline', '')[:60]}")
         print(f"Idea sparks: {len(data.get('idea_sparks') or [])}")
         return data
     except Exception as e:
         print(f"[WARN] digest generation failed: {e}")
-        with open(out_path, "w", encoding="utf-8") as f:
-            json.dump({"exists": False, "error": str(e)}, f)
+        _write_digest({
+            "exists": False,
+            "status": "error",
+            "message": public_llm_error(e),
+        })
         return None
 
 
@@ -179,6 +222,10 @@ def generate_html():
 def main():
     import sys
     no_fetch = "--no-fetch" in sys.argv
+    want_digest = "--digest" in sys.argv
+    force_digest = "--force-digest" in sys.argv
+    if want_digest or force_digest:
+        os.environ["DIGEST_ENABLED"] = "true"
 
     ensure_dirs()
 
@@ -188,9 +235,12 @@ def main():
         print("Skipping fetch (--no-fetch)")
         init_db()
 
+    from db import rebuild_fts_index
+    rebuild_fts_index()
+
     items = export_items_json()
     export_meta_json(items)
-    generate_and_export_digest()
+    generate_and_export_digest(force=force_digest)
     generate_html()
 
     print("\n=== Build complete ===")

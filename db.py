@@ -69,6 +69,23 @@ def init_db():
 
     conn.commit()
     conn.close()
+    # New databases and Pages builds start without the FTS table.
+    # Create it here so search does not silently fall back to LIKE.
+    conn = get_db()
+    try:
+        needs_rebuild = not _check_fts(conn)
+        if not needs_rebuild:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(items_fts)").fetchall()}
+            needs_rebuild = "zh_summary" not in cols
+        if needs_rebuild:
+            conn.close()
+            rebuild_fts_index()
+            return
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def save_digest(date: str, content: dict, model: str | None = None):
@@ -187,9 +204,9 @@ def query_items(feed_filter=None, search=None, limit=100, year_filter=None, offs
                 where.append("items.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)")
                 params.append(_build_fts_query(search))
             else:
-                where.append("(title LIKE ? OR summary LIKE ?)")
+                where.append("(title LIKE ? OR summary LIKE ? OR zh_summary LIKE ?)")
                 q = f"%{search}%"
-                params.extend([q, q])
+                params.extend([q, q, q])
 
         sql = "SELECT items.* FROM items"
         if where:
@@ -224,9 +241,9 @@ def count_items(feed_filter=None, search=None, year_filter=None):
                 where.append("id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)")
                 params.append(_build_fts_query(search))
             else:
-                where.append("(title LIKE ? OR summary LIKE ?)")
+                where.append("(title LIKE ? OR summary LIKE ? OR zh_summary LIKE ?)")
                 q = f"%{search}%"
-                params.extend([q, q])
+                params.extend([q, q, q])
 
         sql = "SELECT count(*) FROM items"
         if where:
@@ -272,7 +289,7 @@ def get_feed_health():
     try:
         # Get latest fetch status for each feed
         rows = conn.execute(
-            """SELECT feed_name, url, status, error, fetched_at,
+            """SELECT feed_name, url, status, error, entry_count, fetched_at,
                ROW_NUMBER() OVER (PARTITION BY feed_name ORDER BY fetched_at DESC) as rn
                FROM fetch_log
             """,
@@ -287,6 +304,7 @@ def get_feed_health():
                     "last_status": row["status"],
                     "last_fetched": row["fetched_at"],
                     "last_error": row["error"],
+                    "last_entry_count": row["entry_count"],
                     "consecutive_errors": 0,
                 }
 
@@ -340,13 +358,13 @@ def rebuild_fts_index():
         # Create FTS5 virtual table
         conn.execute("""
             CREATE VIRTUAL TABLE items_fts USING fts5(
-                title, summary, content='items', content_rowid='id'
+                title, summary, zh_summary, content='items', content_rowid='id'
             )
         """)
         # Populate from existing items
         conn.execute("""
-            INSERT INTO items_fts(rowid, title, summary)
-            SELECT id, COALESCE(title, ''), COALESCE(summary, '') FROM items
+            INSERT INTO items_fts(rowid, title, summary, zh_summary)
+            SELECT id, COALESCE(title, ''), COALESCE(summary, ''), COALESCE(zh_summary, '') FROM items
         """)
         conn.commit()
         count = conn.execute("SELECT count(*) FROM items_fts").fetchone()[0]
@@ -358,15 +376,15 @@ def rebuild_fts_index():
         conn.close()
 
 
-def update_fts_for_item(item_id, title, summary):
+def update_fts_for_item(item_id, title, summary, zh_summary=None):
     """Update FTS index for a single item (called after insert/update)."""
     conn = get_db()
     try:
         # Delete old entry and insert new
         conn.execute("DELETE FROM items_fts WHERE rowid = ?", (item_id,))
         conn.execute(
-            "INSERT INTO items_fts(rowid, title, summary) VALUES (?, ?, ?)",
-            (item_id, title or "", summary or ""),
+            "INSERT INTO items_fts(rowid, title, summary, zh_summary) VALUES (?, ?, ?, ?)",
+            (item_id, title or "", summary or "", zh_summary or ""),
         )
         conn.commit()
     except Exception:

@@ -160,6 +160,22 @@ body {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-brand) 22%, transparent);
   flex: none;
 }
+.stat-chip.warn {
+  color: #fbbf24;
+  border-color: color-mix(in srgb, #fbbf24 45%, var(--c-border));
+}
+.health-panel {
+  margin: 0 0 var(--space-5);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-md);
+  background: var(--c-surface);
+  color: var(--c-text-muted);
+  font-size: var(--fs-sm);
+}
+.health-panel strong { color: var(--c-text); font-weight: 600; }
+.health-panel ul { margin: var(--space-2) 0 0; padding-left: 1.1em; }
+.health-panel li { margin: 2px 0; }
 
 /* 按钮 API (P1)：ghost / primary */
 .btn {
